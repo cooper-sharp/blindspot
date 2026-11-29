@@ -1,0 +1,35 @@
+# Blindspot pipeline configuration. All year ranges are inclusive.
+
+# OpenAlex work types counted everywhere (filter `type:`).
+work_types: [article, review, book, book-chapter]
+
+years:
+  start: 1990          # first year of subfield and pair time series
+  end: 2025            # last year included; the current calendar year is never used
+  provisional: [2025]  # shown dashed: OpenAlex indexing lags recent years
+
+topic_years_start: 2000  # topic time series are shorter to save API calls
+
+# The "current" network used for co-occurrence and blindspot scoring.
+window:
+  start: 2016
+  end: 2025
+
+growth:
+  span: 10    # growth is measured over this many years ending at years.end
+  smooth: 3   # endpoints are averaged over this many years
+
+scoring:
+  min_subfield_works: 5000   # both subfields need this many works in the window
+  min_expected: 25           # pairs need at least this many co-publications expected by chance
+  min_topic_works: 2000      # topics need this many works across the growth span
+  neighbor_subfields: 5      # co-occurring subfields used as a topic's neighborhood
+  top_gap_pairs: 300         # gap pairs exported to the leaderboard
+  top_topics: 200            # under-studied topics exported to the leaderboard
+
+pair_series:
+  top_edges_per_node: 5      # also fetch yearly series for each subfield's strongest links
+
+bridge_papers: 5             # most-cited papers fetched per leaderboard gap pair
+
+budget_usd: 0.90             # stop (resumably) once a run has spent this much

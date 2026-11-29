@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+pipeline/.cache/
+pipeline/out/
+
+# Node
+node_modules/
+site/dist/
+site/public/data/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/

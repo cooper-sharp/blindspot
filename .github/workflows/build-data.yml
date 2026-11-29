@@ -1,0 +1,119 @@
+name: Build data
+
+# Fetches OpenAlex, scores blindspots and publishes the JSON bundle as a GitHub Release
+# ("data-latest" plus a dated snapshot). Deploy picks it up automatically.
+#
+# Needs the repository secret OPENALEX_API_KEY (free key: https://openalex.org/settings/api).
+# Raw API responses are cached per ISO week (Monday to Sunday, UTC), so a run that stops at
+# the daily budget resumes where it left off when re-run in the same week. Each attempt saves
+# under its own key and the next run restores the newest one.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+    inputs:
+      fields:
+        description: "Optional comma-separated field ids for a partial test run (not published), e.g. 28,32"
+        required: false
+        default: ""
+      budget:
+        description: "Spending cap for this run in USD (default: config.yaml)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write # create releases
+
+concurrency:
+  group: build-data
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pipeline/pyproject.toml
+      - run: pip install -e pipeline
+
+      - name: Cache key for this week
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore API response cache
+        uses: actions/cache/restore@v4
+        with:
+          path: pipeline/.cache
+          key: openalex-${{ steps.week.outputs.week }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: openalex-${{ steps.week.outputs.week }}-
+
+      - name: Previous layout (keeps the map stable)
+        run: gh release download data-latest -p taxonomy.json -D prev || echo "No previous release yet."
+
+      - name: Run pipeline
+        id: run
+        env:
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          FIELDS: ${{ inputs.fields }}
+          BUDGET: ${{ inputs.budget }}
+        run: |
+          if [ -z "$OPENALEX_API_KEY" ]; then
+            echo "::error::Add the OPENALEX_API_KEY repository secret first."
+            exit 1
+          fi
+          args=(build --out out/data --cache pipeline/.cache/openalex)
+          [ -f prev/taxonomy.json ] && args+=(--prev-taxonomy prev/taxonomy.json)
+          [ -n "$FIELDS" ] && args+=(--fields "$FIELDS")
+          [ -n "$BUDGET" ] && args+=(--budget "$BUDGET")
+          set +e
+          python -m blindspot "${args[@]}"
+          code=$?
+          set -e
+          if [ "$code" = "3" ]; then
+            echo "::warning::Stopped at the daily API budget. Re-run this workflow tomorrow; cached responses are reused."
+          fi
+          exit $code
+
+      - name: Save API response cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: pipeline/.cache
+          key: openalex-${{ steps.week.outputs.week }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload bundle as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-bundle
+          path: out/data/*.json
+
+      - name: Publish release
+        if: ${{ !inputs.fields }}
+        run: |
+          stamp=$(date -u +%Y-%m-%d)
+          summary=$(python - <<'PY'
+          import json
+          m = json.load(open("out/data/meta.json"))
+          w0, w1 = m["window"]
+          print(f"{m['works_in_window']:,} works in {w0}-{w1}; {m['api']['calls']} API calls (${m['api']['cost_usd']}).")
+          PY
+          )
+          if gh release view "data-$stamp" >/dev/null 2>&1; then
+            gh release upload "data-$stamp" out/data/*.json --clobber
+          else
+            gh release create "data-$stamp" out/data/*.json --title "Data $stamp" --notes "$summary"
+          fi
+          if gh release view data-latest >/dev/null 2>&1; then
+            gh release upload data-latest out/data/*.json --clobber
+            gh release edit data-latest --notes "Latest build ($stamp). $summary"
+          else
+            gh release create data-latest out/data/*.json --title "Latest data" --notes "Latest build ($stamp). $summary" --latest
+          fi
